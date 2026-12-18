@@ -8,16 +8,17 @@ Two subcommands sharing a single definition of the release tag:
            the release if it does not exist yet.
 
 The build, archive and verify stages run via the prebuilt `portable-builder.exe`
-from Piracola/ChromiumPortable, while this script stays standalone (Python
-stdlib + `requests`) to preserve this fork's per-version release model and
-downstream Scoop asset contract (`Helium_{package_version}.7z` + `.sha256`).
+from Piracola/ChromiumPortable, while this script uses only the Python standard
+library to preserve this fork's per-version release model and downstream Scoop
+asset contract (`Helium_{package_version}.7z` + `.sha256`).
 
-`check` asks GitHub whether the tag's release exists instead of regex-matching
-the newest release's Markdown body the way the builder's `check` does. With one
-release per version the tag *is* the record of what has been published, so a
-single lookup answers the question exactly: reworded release notes can no longer
-make every scheduled run rebuild, and a lower-numbered upstream hotfix is no
-longer mistaken for "already published" because some newer release sits on top.
+`check` asks GitHub whether the tag's release exists and carries both the
+archive and its `.sha256` sidecar instead of regex-matching the newest release's
+Markdown body the way the builder's `check` does. With one release per version
+the tag *is* the record of what has been published, so a single lookup answers
+the question exactly: reworded release notes can no longer make every scheduled
+run rebuild, and a lower-numbered upstream hotfix is no longer mistaken for
+"already published" because some newer release sits on top.
 """
 
 import argparse
@@ -25,18 +26,21 @@ import hashlib
 import json
 import os
 import re
+import ssl
 import sys
 import time
+import urllib.error
+import urllib.request
 from datetime import datetime
 from pathlib import Path
 from string import Formatter
-from urllib.parse import quote
-
-import requests
+from urllib.parse import quote, urlencode
 
 API_ROOT = "https://api.github.com"
 UPLOAD_ROOT = "https://uploads.github.com"
+API_ATTEMPTS = 3
 UPLOAD_ATTEMPTS = 3
+RETRYABLE_STATUS_CODES = frozenset({429, 500, 502, 503, 504})
 
 # Fields resolvable before the build runs. The tag must be a pure function of the
 # version: one that also depended on {date} or {version} would differ between
@@ -52,6 +56,117 @@ PLACEHOLDER_PATTERNS = {
 }
 
 DATED_SUFFIX = re.compile(r"_\d{4}-\d{2}-\d{2}(?=\.[^.]+$)")
+
+
+class HttpResponse:
+    """Minimal HTTP response wrapper over urllib.request."""
+
+    def __init__(self, status_code, body, headers=None):
+        self.status_code = status_code
+        self._body = body
+        self.headers = headers or {}
+
+    @property
+    def text(self):
+        return self._body.decode("utf-8", errors="replace")
+
+    def json(self):
+        return json.loads(self._body.decode("utf-8"))
+
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            raise HttpError(f"HTTP {self.status_code}: {self.text}", status_code=self.status_code)
+
+
+class HttpError(RuntimeError):
+    def __init__(self, message, status_code=None):
+        super().__init__(message)
+        self.status_code = status_code
+
+
+def _retry_delay(attempt, headers=None):
+    if headers:
+        retry_after = None
+        for key, value in headers.items():
+            if key.lower() == "retry-after":
+                retry_after = value
+                break
+        if retry_after:
+            try:
+                seconds = float(retry_after)
+                if seconds > 0:
+                    return min(seconds, 60.0)
+            except ValueError:
+                pass
+    return float(2 * attempt)
+
+
+def http_request(
+    method,
+    url,
+    *,
+    params=None,
+    headers=None,
+    json_body=None,
+    data=None,
+    timeout=60,
+    verify_ssl=True,
+    attempts=API_ATTEMPTS,
+):
+    """Issue an HTTP request with retry on transient network/5xx/429 errors."""
+    full_url = url
+    if params:
+        separator = "&" if "?" in full_url else "?"
+        full_url = f"{full_url}{separator}{urlencode(params)}"
+
+    request_headers = dict(headers or {})
+    body = data
+    if json_body is not None:
+        body = json.dumps(json_body).encode("utf-8")
+        request_headers.setdefault("Content-Type", "application/json")
+
+    ssl_context = None if verify_ssl else ssl._create_unverified_context()
+    last_error = None
+
+    for attempt in range(1, max(1, attempts) + 1):
+        req = urllib.request.Request(
+            full_url,
+            data=body,
+            headers=request_headers,
+            method=method,
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=timeout, context=ssl_context) as resp:
+                return HttpResponse(resp.status, resp.read(), dict(resp.headers.items()))
+        except urllib.error.HTTPError as exc:
+            try:
+                err_body = exc.read()
+                err_headers = dict(exc.headers.items()) if exc.headers else {}
+            finally:
+                exc.close()
+            response = HttpResponse(exc.code, err_body, err_headers)
+            if exc.code in RETRYABLE_STATUS_CODES and attempt < attempts:
+                delay = _retry_delay(attempt, err_headers)
+                print(
+                    f"[WARN] {method} {full_url} returned HTTP {exc.code} "
+                    f"(attempt {attempt}/{attempts}); retrying in {delay:.0f}s."
+                )
+                time.sleep(delay)
+                continue
+            return response
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            last_error = exc
+            if attempt < attempts:
+                delay = _retry_delay(attempt)
+                print(
+                    f"[WARN] {method} {full_url} failed ({exc}) "
+                    f"(attempt {attempt}/{attempts}); retrying in {delay:.0f}s."
+                )
+                time.sleep(delay)
+                continue
+            raise HttpError(f"{method} {full_url} failed after {attempts} attempts: {exc}") from exc
+
+    raise HttpError(f"{method} {full_url} failed: {last_error}")
 
 
 def configure_stdout():
@@ -296,11 +411,12 @@ def get_version_info(target, workdir=None):
         url = f"{API_ROOT}/repos/{repo}/releases"
         params = {"per_page": 20}
 
-    response = requests.get(
+    response = http_request(
+        "GET",
         url,
         params=params,
         headers=api_headers(require_token=False),
-        verify=verify_ssl,
+        verify_ssl=verify_ssl,
         timeout=60,
     )
     response.raise_for_status()
@@ -396,7 +512,8 @@ def render_tag(target, package_version):
 
 
 def get_release_by_tag(repo, tag):
-    response = requests.get(
+    response = http_request(
+        "GET",
         f"{API_ROOT}/repos/{repo}/releases/tags/{quote(tag, safe='')}",
         headers=api_headers(require_token=False),
         timeout=60,
@@ -413,17 +530,23 @@ def find_draft_by_tag(repo, tag):
     Without this lookup an upload that died mid-flight would leave a draft behind
     and the next run would stack a second one on the same tag.
     """
-    response = requests.get(
-        f"{API_ROOT}/repos/{repo}/releases",
-        params={"per_page": 100},
-        headers=api_headers(),
-        timeout=60,
-    )
-    response.raise_for_status()
-    return next(
-        (item for item in response.json() if item.get("draft") and item.get("tag_name") == tag),
-        None,
-    )
+    page = 1
+    while True:
+        response = http_request(
+            "GET",
+            f"{API_ROOT}/repos/{repo}/releases",
+            params={"per_page": 100, "page": page},
+            headers=api_headers(),
+            timeout=60,
+        )
+        response.raise_for_status()
+        items = response.json()
+        for item in items:
+            if item.get("draft") and item.get("tag_name") == tag:
+                return item
+        if len(items) < 100:
+            return None
+        page += 1
 
 
 def matching_asset_names(release, pattern):
@@ -434,9 +557,18 @@ def matching_asset_names(release, pattern):
     ]
 
 
+def has_sidecar_asset(release, archive_name):
+    sidecar_name = f"{archive_name}.sha256"
+    return any(
+        asset.get("name", "") == sidecar_name
+        for asset in (release or {}).get("assets", [])
+    )
+
+
 def get_release(repo, release_id):
     """Fetch by id, which — unlike the tag lookup — also works for drafts."""
-    response = requests.get(
+    response = http_request(
+        "GET",
         f"{API_ROOT}/repos/{repo}/releases/{release_id}",
         headers=api_headers(),
         timeout=60,
@@ -446,7 +578,8 @@ def get_release(repo, release_id):
 
 
 def delete_asset(repo, asset_id):
-    response = requests.delete(
+    response = http_request(
+        "DELETE",
         f"{API_ROOT}/repos/{repo}/releases/assets/{asset_id}",
         headers=api_headers(),
         timeout=60,
@@ -456,10 +589,11 @@ def delete_asset(repo, asset_id):
 
 
 def patch_release(repo, release_id, payload):
-    response = requests.patch(
+    response = http_request(
+        "PATCH",
         f"{API_ROOT}/repos/{repo}/releases/{release_id}",
         headers=api_headers(),
-        json=payload,
+        json_body=payload,
         timeout=60,
     )
     response.raise_for_status()
@@ -480,10 +614,11 @@ def create_draft_release(repo, tag, title, body):
     if commitish:
         payload["target_commitish"] = commitish
 
-    response = requests.post(
+    response = http_request(
+        "POST",
         f"{API_ROOT}/repos/{repo}/releases",
         headers=api_headers(),
-        json=payload,
+        json_body=payload,
         timeout=60,
     )
     response.raise_for_status()
@@ -506,18 +641,30 @@ def upload_asset(repo, release, path):
             delete_asset(repo, asset["id"])
 
     url = f"{UPLOAD_ROOT}/repos/{repo}/releases/{release['id']}/assets?name={quote(path.name, safe='')}"
-    headers = {**api_headers(), "Content-Type": "application/octet-stream"}
+    file_size = path.stat().st_size
+    headers = {
+        **api_headers(),
+        "Content-Type": "application/octet-stream",
+        "Content-Length": str(file_size),
+    }
     failure = None
 
     for attempt in range(1, UPLOAD_ATTEMPTS + 1):
         try:
             with path.open("rb") as file:
-                response = requests.post(url, data=file, headers=headers, timeout=1800)
+                response = http_request(
+                    "POST",
+                    url,
+                    data=file,
+                    headers=headers,
+                    timeout=1800,
+                    attempts=1,
+                )
             if response.status_code in (200, 201):
                 print(f"[INFO] Uploaded {path.name} on attempt {attempt}.")
                 return response.json()
             failure = f"{response.status_code} {response.text}"
-        except requests.RequestException as exc:
+        except HttpError as exc:
             failure = str(exc)
 
         if attempt < UPLOAD_ATTEMPTS:
@@ -577,7 +724,8 @@ def prune_superseded_assets(repo, release, pattern, keep_names):
 
 def should_take_latest(repo, package_version):
     """Keep a rebuild of an older version from stealing the `latest` badge."""
-    response = requests.get(
+    response = http_request(
+        "GET",
         f"{API_ROOT}/repos/{repo}/releases/latest",
         headers=api_headers(require_token=False),
         timeout=60,
@@ -624,6 +772,7 @@ def command_check(target, workdir):
         print("[INFO] GITHUB_REPOSITORY is not set; assuming a local run with nothing published.")
 
     published_assets = matching_asset_names(release, pattern)
+    complete_assets = [name for name in published_assets if has_sidecar_asset(release, name)]
 
     if os.getenv("GITHUB_EVENT_NAME") == "workflow_dispatch":
         update_needed, reason = True, "manual dispatch forces a rebuild"
@@ -631,8 +780,13 @@ def command_check(target, workdir):
         update_needed, reason = True, f"no published release for {tag}"
     elif not published_assets:
         update_needed, reason = True, f"{tag} exists but carries no matching archive"
+    elif not complete_assets:
+        update_needed, reason = (
+            True,
+            f"{tag} exists with {published_assets[0]} but is missing {published_assets[0]}.sha256",
+        )
     else:
-        update_needed, reason = False, f"{tag} is already published as {published_assets[0]}"
+        update_needed, reason = False, f"{tag} is already published as {complete_assets[0]}"
 
     print(f"[INFO] Upstream Helium version: {package_version}")
     print(f"[INFO] Release tag: {tag}")
@@ -702,10 +856,14 @@ def command_publish(target, workdir):
     prune_superseded_assets(repo, release, pattern, {archive.name, sidecar.name})
 
     if release.get("draft"):
-        payload = {"draft": False}
-        if should_take_latest(repo, package_version):
-            payload["make_latest"] = "true"
-        else:
+        take_latest = should_take_latest(repo, package_version)
+        payload = {
+            "draft": False,
+            # GitHub defaults `make_latest` to "true" when publishing a draft;
+            # pass "false" explicitly so an older release never steals `latest`.
+            "make_latest": "true" if take_latest else "false",
+        }
+        if not take_latest:
             print("[INFO] A newer release already exists; leaving the latest badge alone.")
         patch_release(repo, release["id"], payload)
 

@@ -125,7 +125,7 @@ _engine\portable-builder-windows-x64\portable-builder.exe --config browser.json 
 _engine\portable-builder-windows-x64\portable-builder.exe --config browser.json --target helium_stable --workdir . verify
 ```
 
-版本检查与发布都由独立的 `scripts/release.py` 完成（Python 3 + `requests`，无需检出 `ChromiumPortable` 或配置 `PYTHONPATH`）。`check` 直接查询 tag `v版本号` 对应的 release 是否已存在且带有压缩包，以此决定要不要构建；`publish` 先以草稿创建 release，压缩包与 `.sha256` 校验文件上传完成后才转为正式发布，因此不会出现能看到却下载不到的 release。同一版本重新构建时会原地更新该 release；更多细节见 `CLAUDE.md`。
+版本检查与发布都由独立的 `scripts/release.py` 完成（仅依赖 Python 3 标准库，无需 `pip install`、检出 `ChromiumPortable` 或配置 `PYTHONPATH`）。`check` 直接查询 tag `v版本号` 对应的 release 是否已存在且同时带有压缩包与 `.sha256` 校验文件，以此决定要不要构建；`publish` 先以草稿创建 release，压缩包与 `.sha256` 校验文件上传完成后才转为正式发布（若存在更高版本则显式保留原有 `latest` 标记），因此不会出现能看到却下载不到的 release。同一版本重新构建时会原地更新该 release；可运行 `python -m unittest discover -s tests -v` 执行回归测试，更多细节见 `CLAUDE.md`。
 
 ## 致谢
 
