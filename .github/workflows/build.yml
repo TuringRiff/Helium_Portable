@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       builder_ref:
-        description: ChromiumPortable ref to build with. Empty uses the pinned commit.
+        description: ChromiumPortable release tag to build with (e.g. v2.6). Empty uses the pinned tag.
         required: false
         default: ""
   # A full run downloads, repacks, injects and smoke-launches the browser, so
@@ -19,12 +19,11 @@ on:
     # Runs twice a day: Beijing Time 11:30 & 21:30 (UTC 03:30 & 13:30)
     - cron: "30 3,13 * * *"
 
-# ChromiumPortable publishes no releases and scripts/release.py imports its internals
-# (build_context, archive_name_regex, is_upgrade, ...), so tracking main would let an
-# upstream refactor break the nightly run with nothing changing on this side. Bump
-# deliberately, after checking that those imports still resolve.
+# Pin a specific Piracola/ChromiumPortable Rust v2 engine release tag (which
+# bundles portable-builder.exe and setdll/Chrome++). Bump deliberately after
+# verifying browser.json and scripts/release.py against the new engine release.
 env:
-  BUILDER_REF: ce202ca2270304abb167b436f975e0ac768b4a37 # main as of 2026-08-13
+  BUILDER_REF: v2.6 # Rust v2 engine bundling Chrome++ 1.20.2
 
 jobs:
   # Version discovery is pure HTTP and needs no Windows, so the Windows runner
@@ -39,13 +38,6 @@ jobs:
     steps:
       - name: Checkout Helium repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Checkout portable builder
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: Piracola/ChromiumPortable
-          ref: ${{ github.event.inputs.builder_ref || env.BUILDER_REF }}
-          path: _portable_builder
 
       - name: Setup Python
         uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
@@ -62,7 +54,6 @@ jobs:
         id: check
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          PYTHONPATH: _portable_builder
         run: python scripts/release.py --config browser.json --target helium_stable --workdir . check
 
       - name: Summarize
@@ -89,24 +80,35 @@ jobs:
       - name: Checkout Helium repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Checkout portable builder
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: Piracola/ChromiumPortable
-          ref: ${{ github.event.inputs.builder_ref || env.BUILDER_REF }}
-          path: _portable_builder
+      - name: Download engine bundle
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BUILDER_REF: ${{ github.event.inputs.builder_ref || env.BUILDER_REF }}
+        run: |
+          gh release download "$env:BUILDER_REF" --repo "Piracola/ChromiumPortable" --pattern 'portable-builder-windows-x64.zip*' --dir _engine
+          if ($LASTEXITCODE -ne 0) { throw "Failed to download engine bundle for $env:BUILDER_REF" }
+          $zip = Get-ChildItem _engine/*.zip | Select-Object -First 1
+          if (-not $zip) { throw "Engine archive not found in _engine" }
+          $expected = ((Get-Content "$($zip.FullName).sha256") -split '\s+')[0].ToLower()
+          $actual = (Get-FileHash $zip.FullName -Algorithm SHA256).Hash.ToLower()
+          if ($actual -ne $expected) { throw "Engine bundle sha256 mismatch: expected $expected, got $actual" }
+          Expand-Archive $zip.FullName -DestinationPath _engine -Force
+          New-Item -ItemType Directory -Force -Path build/assets | Out-Null
+          $exe = (Resolve-Path '_engine/portable-builder-windows-x64/portable-builder.exe').Path
+          "CPB_ENGINE=$exe" >> $env:GITHUB_ENV
+          Write-Host "CPB_ENGINE=$exe"
 
       - name: Setup Python
         uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: "3.12"
 
-      - name: Install dependencies
+      - name: Install release script dependencies
         shell: pwsh
         run: |
           python -m pip install --upgrade pip
           python -m pip install requests
-          New-Item -ItemType Directory -Force -Path build/assets | Out-Null
 
       - name: Restore check results
         shell: pwsh
@@ -126,21 +128,24 @@ jobs:
           "BUILD_DATE=$date" >> $env:GITHUB_ENV
 
       - name: Build portable Helium
+        shell: pwsh
         env:
-          HELIUM_EXTRACT_INNER: "true"
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          PYTHONPATH: _portable_builder
-        run: python -m portable_builder --config browser.json --target helium_stable --workdir . build
+        run: |
+          & $env:CPB_ENGINE --config browser.json --target helium_stable --workdir . build
+          if ($LASTEXITCODE -ne 0) { throw "portable-builder build failed (exit $LASTEXITCODE)" }
 
       - name: Archive build
-        env:
-          PYTHONPATH: _portable_builder
-        run: python -m portable_builder --config browser.json --target helium_stable --workdir . archive
+        shell: pwsh
+        run: |
+          & $env:CPB_ENGINE --config browser.json --target helium_stable --workdir . archive
+          if ($LASTEXITCODE -ne 0) { throw "portable-builder archive failed (exit $LASTEXITCODE)" }
 
       - name: Verify archive
-        env:
-          PYTHONPATH: _portable_builder
-        run: python -m portable_builder --config browser.json --target helium_stable --workdir . verify
+        shell: pwsh
+        run: |
+          & $env:CPB_ENGINE --config browser.json --target helium_stable --workdir . verify
+          if ($LASTEXITCODE -ne 0) { throw "portable-builder verify failed (exit $LASTEXITCODE)" }
 
       # A published release already carries this exact archive, so keep the artifact
       # only for the runs that will not publish one.
@@ -156,5 +161,4 @@ jobs:
         if: github.event_name != 'pull_request' && env.UPDATE_NEEDED == 'true'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          PYTHONPATH: _portable_builder
         run: python scripts/release.py --config browser.json --target helium_stable --workdir . publish

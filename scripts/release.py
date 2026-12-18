@@ -7,10 +7,10 @@ Two subcommands sharing a single definition of the release tag:
   publish  Attach the freshly built archive to that version's release, creating
            the release if it does not exist yet.
 
-Helium's package version (0.15.4.1) is not the bundled Chromium version
-(140.0.x.y) that the builder treats as `{version}`, so the tag, title and archive
-name all read `{package_version}`. That same mismatch is why the builder's
-`render-release` / `update-release` commands are unused here.
+The build, archive and verify stages run via the prebuilt `portable-builder.exe`
+from Piracola/ChromiumPortable, while this script stays standalone (Python
+stdlib + `requests`) to preserve this fork's per-version release model and
+downstream Scoop asset contract (`Helium_{package_version}.7z` + `.sha256`).
 
 `check` asks GitHub whether the tag's release exists instead of regex-matching
 the newest release's Markdown body the way the builder's `check` does. With one
@@ -21,6 +21,8 @@ longer mistaken for "already published" because some newer release sits on top.
 """
 
 import argparse
+import hashlib
+import json
 import os
 import re
 import sys
@@ -32,30 +34,314 @@ from urllib.parse import quote
 
 import requests
 
-try:
-    from portable_builder.builder import build_context, format_value, get_version_info
-    from portable_builder.config import get_target, load_config
-    from portable_builder.github_env import write_env
-    from portable_builder.release import archive_name_regex
-    from portable_builder.tools import configure_stdout, sha256_file
-    from portable_builder.versions import is_upgrade
-except ImportError as exc:
-    raise SystemExit(
-        "portable_builder is not importable. Point PYTHONPATH at the ChromiumPortable "
-        "checkout (CI uses _portable_builder, locally ..\\ChromiumPortable)."
-    ) from exc
-
 API_ROOT = "https://api.github.com"
 UPLOAD_ROOT = "https://uploads.github.com"
 UPLOAD_ATTEMPTS = 3
 
 # Fields resolvable before the build runs. The tag must be a pure function of the
-# version: one that also depended on {date} or the Chromium {version} would differ
-# between `check` and `publish`, and a rebuild of the same Helium version would
-# land on a second tag instead of updating the first.
+# version: one that also depended on {date} or {version} would differ between
+# `check` and `publish`, and a rebuild of the same Helium version would land on
+# a second tag instead of updating the first.
 TAG_FIELDS = ("target", "name", "display_name", "output_dir", "package_version", "arch")
 
+PLACEHOLDER_PATTERNS = {
+    "version": r"\d+(?:\.\d+)+",
+    "package_version": r"\d+(?:\.\d+)+",
+    "date": r"\d{4}-\d{2}-\d{2}",
+    "arch": r"[A-Za-z0-9][A-Za-z0-9.-]*",
+}
+
 DATED_SUFFIX = re.compile(r"_\d{4}-\d{2}-\d{2}(?=\.[^.]+$)")
+
+
+def configure_stdout():
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
+
+
+def load_config(path):
+    return json.loads(Path(path).read_text(encoding="utf-8"))
+
+
+def get_target(config, target_name):
+    targets = config.get("targets", {})
+    if target_name not in targets:
+        raise SystemExit(f"Target '{target_name}' not found in configuration.")
+    target = dict(targets[target_name])
+    target.setdefault("target", target_name)
+    return target
+
+
+def sha256_file(path):
+    hasher = hashlib.sha256()
+    with Path(path).open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            hasher.update(chunk)
+    return hasher.hexdigest()
+
+
+def human_size(size):
+    if size is None or size == "":
+        return ""
+    value = float(size)
+    for unit in ("B", "KB", "MB", "GB"):
+        if value < 1024.0 or unit == "GB":
+            if unit == "B":
+                return f"{value:.0f} {unit}"
+            return f"{value:.1f} {unit}"
+        value /= 1024.0
+    return f"{value:.1f} GB"
+
+
+def _parse_version(version):
+    if not version:
+        return None
+    parts = str(version).strip().split(".")
+    if not parts or any(not part.isdigit() for part in parts):
+        return None
+    return [int(part) for part in parts]
+
+
+def compare_versions(v1, v2):
+    p1 = _parse_version(v1)
+    p2 = _parse_version(v2)
+    if p1 is None or p2 is None:
+        return 0
+    length = max(len(p1), len(p2))
+    p1 += [0] * (length - len(p1))
+    p2 += [0] * (length - len(p2))
+    if p1 > p2:
+        return 1
+    if p1 < p2:
+        return -1
+    return 0
+
+
+def is_upgrade(new_version, old_version):
+    return compare_versions(new_version, old_version) > 0
+
+
+def build_run_url():
+    repo = os.getenv("GITHUB_REPOSITORY", "")
+    run_id = os.getenv("GITHUB_RUN_ID", "")
+    if not repo or not run_id:
+        return ""
+    server = os.getenv("GITHUB_SERVER_URL") or "https://github.com"
+    return f"{server.rstrip('/')}/{repo}/actions/runs/{run_id}"
+
+
+def _format_env_line(key, value):
+    text = str(value)
+    if "\n" in text:
+        delimiter = "PORTABLE_BUILDER_EOF"
+        return f"{key}<<{delimiter}\n{text}\n{delimiter}\n"
+    return f"{key}={text}\n"
+
+
+def write_env(values):
+    normalized = {str(key): str(value) for key, value in values.items()}
+    lines = [_format_env_line(key, value) for key, value in normalized.items()]
+
+    env_path = os.getenv("GITHUB_ENV")
+    output_path = os.getenv("GITHUB_OUTPUT")
+
+    if env_path:
+        with Path(env_path).open("a", encoding="utf-8", newline="\n") as handle:
+            handle.writelines(lines)
+
+    if output_path:
+        env_json = json.dumps(normalized, ensure_ascii=False, separators=(",", ":"))
+        with Path(output_path).open("a", encoding="utf-8", newline="\n") as handle:
+            handle.writelines(lines)
+            handle.write(_format_env_line("env_json", env_json))
+
+    if not env_path and not output_path:
+        for line in lines:
+            print(line, end="")
+
+
+def format_value(template, context):
+    return str(template).format(**context)
+
+
+def build_context(target, version="", date=None, package_version=None):
+    resolved_version = "" if version is None else str(version)
+    resolved_package_version = (
+        resolved_version if package_version is None else str(package_version)
+    )
+    resolved_date = (
+        datetime.now().strftime("%Y-%m-%d") if date is None else str(date)
+    )
+    name = target.get("name") or target.get("display_name") or ""
+    display_name = target.get("display_name") or target.get("name") or ""
+    output_dir = target.get("output_dir") or target.get("name") or "Browser"
+    raw_size = os.getenv("ARCHIVE_SIZE", "")
+    parsed_size = None
+    if raw_size:
+        try:
+            parsed_size = float(raw_size)
+        except ValueError:
+            parsed_size = None
+
+    return {
+        "target": target.get("target", ""),
+        "name": name,
+        "display_name": display_name,
+        "output_dir": output_dir,
+        "version": resolved_version,
+        "package_version": resolved_package_version,
+        "date": resolved_date,
+        "arch": target.get("architecture") or "x64",
+        "archive": os.getenv("ARCHIVE_NAME", ""),
+        "sha256": os.getenv("ARCHIVE_SHA256", ""),
+        "size": human_size(parsed_size),
+        "chrome_plus_version": os.getenv("CHROME_PLUS_VERSION", ""),
+        "run_url": build_run_url(),
+    }
+
+
+def archive_name_regex(target):
+    template = target.get("archive_name") or "{display_name}_Portable_{version}_{date}.7z"
+    static_context = {
+        "target": target.get("target", ""),
+        "name": target.get("name") or target.get("display_name") or "",
+        "display_name": target.get("display_name") or target.get("name") or "",
+        "output_dir": target.get("output_dir") or target.get("name") or "Browser",
+        "arch": target.get("architecture") or "x64",
+    }
+    parts = ["^"]
+    for literal, field_name, _, _ in Formatter().parse(str(template)):
+        if literal:
+            parts.append(re.escape(literal))
+        if not field_name:
+            continue
+        if field_name in PLACEHOLDER_PATTERNS:
+            parts.append(PLACEHOLDER_PATTERNS[field_name])
+        elif field_name in static_context:
+            parts.append(re.escape(str(static_context[field_name])))
+        else:
+            parts.append(r"[^/]+?")
+    parts.append("$")
+    return re.compile("".join(parts), re.IGNORECASE)
+
+
+def expected_hex_digest(value):
+    if not value:
+        return None
+    text = str(value).strip()
+    if not text:
+        return None
+    if ":" in text:
+        _, hex_part = text.split(":", 1)
+        hex_part = hex_part.strip().lower()
+        return hex_part or None
+    return text.lower()
+
+
+def _pick_github_release(releases, channel):
+    published = [release for release in releases if not release.get("draft", False)]
+    if channel == "latest":
+        if not published:
+            raise SystemExit("No releases found in repository.")
+        return published[0]
+    if channel in ("stable", "prerelease"):
+        want_prerelease = channel == "prerelease"
+        for release in published:
+            if bool(release.get("prerelease", False)) == want_prerelease:
+                return release
+        raise SystemExit(f"No {channel} release found in repository.")
+    raise SystemExit(
+        f"github_release channel '{channel}' is not configured. Use stable, prerelease, or latest."
+    )
+
+
+def _pick_github_asset(release, pattern):
+    anchored = re.compile(f"^(?:{pattern})$")
+    for asset in release.get("assets") or []:
+        name = asset.get("name") or ""
+        match = anchored.match(name)
+        if match and asset.get("browser_download_url"):
+            asset_version = match.groupdict().get("version") or ""
+            return asset_version, asset
+    tag = release.get("tag_name") or "?"
+    raise SystemExit(f"No asset matching '{pattern}' found in release {tag}.")
+
+
+def get_version_info(target, workdir=None):
+    del workdir  # kept for signature clarity; github_release needs no local files
+    provider = target.get("provider") or {}
+    provider_type = provider.get("type")
+    if provider_type != "github_release":
+        raise SystemExit(
+            f"Unsupported provider type {provider_type!r}; scripts/release.py supports 'github_release'."
+        )
+
+    repo = provider.get("repo") or ""
+    if not repo:
+        raise SystemExit("github_release provider requires 'repo'.")
+    pattern = provider.get("asset_pattern") or ""
+    if not pattern:
+        raise SystemExit("github_release provider requires 'asset_pattern'.")
+
+    channel = provider.get("channel") or "stable"
+    version_source = provider.get("version_source") or "tag"
+    require_digest = provider.get("require_digest", True)
+    verify_ssl = provider.get("verify_ssl", True)
+
+    if channel == "latest":
+        url = f"{API_ROOT}/repos/{repo}/releases/latest"
+        params = None
+    else:
+        url = f"{API_ROOT}/repos/{repo}/releases"
+        params = {"per_page": 20}
+
+    response = requests.get(
+        url,
+        params=params,
+        headers=api_headers(require_token=False),
+        verify=verify_ssl,
+        timeout=60,
+    )
+    response.raise_for_status()
+    payload = response.json()
+    releases = [payload] if channel == "latest" else payload
+
+    release = _pick_github_release(releases, channel)
+    asset_version, asset = _pick_github_asset(release, pattern)
+
+    digest = expected_hex_digest(asset.get("digest"))
+    if require_digest and not digest:
+        asset_name = asset.get("name") or "?"
+        raise SystemExit(
+            f"Release asset {asset_name} has no digest; refusing to publish an unverifiable download."
+        )
+
+    tag_version = (release.get("tag_name") or "").lstrip("v")
+    if version_source == "asset":
+        if not asset_version:
+            asset_name = asset.get("name") or "?"
+            raise SystemExit(
+                f"Asset '{asset_name}' captured no version group; "
+                "version_source=asset requires a (?P<version>...) group."
+            )
+        version = asset_version
+    elif tag_version:
+        version = tag_version
+    elif asset_version:
+        version = asset_version
+    else:
+        raise SystemExit("Neither the release tag nor the asset name yielded a version.")
+
+    file_name = provider.get("file_name") or asset.get("name") or "browser-installer.zip"
+    return {
+        "version": version,
+        "url": asset.get("browser_download_url") or "",
+        "file_name": file_name,
+        "sha256": digest,
+        "size": asset.get("size"),
+        "verify_ssl": verify_ssl,
+    }
 
 
 def api_headers(require_token=True):
@@ -370,22 +656,22 @@ def command_publish(target, workdir):
     if not package_version:
         raise SystemExit("PACKAGE_VERSION/UPSTREAM_VERSION is not set; run the build stage first.")
 
-    chromium_version = os.getenv("BUILT_VERSION") or os.getenv("BROWSER_VERSION") or ""
+    built_version = os.getenv("BUILT_VERSION") or os.getenv("BROWSER_VERSION") or ""
     build_date = os.getenv("BUILD_DATE") or datetime.now().strftime("%Y-%m-%d")
 
     release_config = target.get("release", {})
     title_template = release_config.get("title", "{display_name} {package_version}")
     body_template = release_config.get("body", "")
 
-    if "version" in template_fields(title_template, body_template) and not chromium_version:
+    if "version" in template_fields(title_template, body_template) and not built_version:
         raise SystemExit(
-            "Release templates reference {version} (the bundled Chromium version) but BUILT_VERSION "
-            "is unset; run the build stage first, or switch the template to {package_version}."
+            "Release templates reference {version} but BUILT_VERSION is unset; "
+            "run the build stage first, or switch the template to {package_version}."
         )
 
     context = build_context(
         target,
-        version=chromium_version,
+        version=built_version,
         date=build_date,
         package_version=package_version,
     )

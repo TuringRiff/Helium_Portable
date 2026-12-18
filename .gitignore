@@ -1,5 +1,6 @@
 build/
 downloads/
+_engine/
 7zr.exe
 __pycache__/
 *.pyc
