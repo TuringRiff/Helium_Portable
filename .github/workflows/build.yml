@@ -7,6 +7,11 @@ on:
         description: ChromiumPortable release tag to build with (e.g. v2.6). Empty uses the pinned tag.
         required: false
         default: ""
+      dry_run:
+        description: Build, verify, and upload artifact only without publishing/overwriting GitHub Release.
+        required: false
+        type: boolean
+        default: false
   # A full run downloads, repacks, injects and smoke-launches the browser, so
   # documentation-only commits are excluded rather than paying for a Windows runner.
   push:
@@ -16,8 +21,9 @@ on:
     branches: [ main ]
     paths-ignore: [ "**.md", "LICENSE", ".gitignore", ".gitattributes" ]
   schedule:
-    # Runs twice a day: Beijing Time 11:30 & 21:30 (UTC 03:30 & 13:30)
-    - cron: "30 3,13 * * *"
+    # Runs every 4 hours (6 times/day) at :17 past the hour to avoid GitHub's
+    # top/half-hour scheduling load spikes and absorb occasional dropped runs.
+    - cron: "17 */4 * * *"
 
 # Pin a specific Piracola/ChromiumPortable Rust v2 engine release tag (which
 # bundles portable-builder.exe and setdll/Chrome++). Bump deliberately after
@@ -53,10 +59,16 @@ jobs:
         id: check
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BUILDER_REF: ${{ github.event.inputs.builder_ref || env.BUILDER_REF }}
         run: python scripts/release.py --config browser.json --target helium_stable --workdir . check
 
       - name: Summarize
         shell: bash
+        env:
+          DRY_RUN: ${{ inputs.dry_run || false }}
+          ENGINE_PINNED: ${{ steps.check.outputs.ENGINE_PINNED }}
+          ENGINE_LATEST: ${{ steps.check.outputs.ENGINE_LATEST }}
+          ENGINE_UPDATE_AVAILABLE: ${{ steps.check.outputs.ENGINE_UPDATE_AVAILABLE }}
         run: |
           {
             echo "| | |"
@@ -64,11 +76,24 @@ jobs:
             echo "| Upstream version | ${{ steps.check.outputs.UPSTREAM_VERSION }} |"
             echo "| Release tag | ${{ steps.check.outputs.RELEASE_TAG }} |"
             echo "| Build needed | ${{ steps.check.outputs.UPDATE_NEEDED }} |"
+            if [ "$DRY_RUN" = "true" ]; then
+              echo "| Dry run | true (artifact only, skip release publish) |"
+            fi
+            if [ -n "$ENGINE_LATEST" ]; then
+              if [ "$ENGINE_UPDATE_AVAILABLE" = "true" ]; then
+                echo "| Engine (ChromiumPortable) | \`$ENGINE_PINNED\` → **\`$ENGINE_LATEST\` available** |"
+              else
+                echo "| Engine (ChromiumPortable) | \`$ENGINE_PINNED\` (up to date) |"
+              fi
+            fi
           } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$ENGINE_UPDATE_AVAILABLE" = "true" ]; then
+            echo "::notice title=ChromiumPortable engine update available::Pinned BUILDER_REF is $ENGINE_PINNED, latest release is $ENGINE_LATEST (https://github.com/Piracola/ChromiumPortable/releases/tag/$ENGINE_LATEST)"
+          fi
 
   build:
     needs: check
-    if: github.event_name != 'schedule' || needs.check.outputs.update_needed == 'true'
+    if: github.event_name == 'pull_request' || needs.check.outputs.update_needed == 'true'
     runs-on: windows-latest
     timeout-minutes: 45
     concurrency:
@@ -148,9 +173,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "portable-builder verify failed (exit $LASTEXITCODE)" }
 
       # A published release already carries this exact archive, so keep the artifact
-      # only for the runs that will not publish one.
+      # only for the runs that will not publish one (PRs, dry-runs, or no-update runs).
       - name: Upload artifact
-        if: github.event_name == 'pull_request' || env.UPDATE_NEEDED != 'true'
+        if: github.event_name == 'pull_request' || inputs.dry_run == true || env.UPDATE_NEEDED != 'true'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: Helium-Portable-Build
@@ -158,13 +183,13 @@ jobs:
           retention-days: 15
 
       - name: Setup Python
-        if: github.event_name != 'pull_request' && env.UPDATE_NEEDED == 'true'
+        if: github.event_name != 'pull_request' && inputs.dry_run != true && env.UPDATE_NEEDED == 'true'
         uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: "3.12"
 
       - name: Publish release
-        if: github.event_name != 'pull_request' && env.UPDATE_NEEDED == 'true'
+        if: github.event_name != 'pull_request' && inputs.dry_run != true && env.UPDATE_NEEDED == 'true'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: python scripts/release.py --config browser.json --target helium_stable --workdir . publish

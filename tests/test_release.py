@@ -152,14 +152,27 @@ class RepoContractTests(unittest.TestCase):
         gitignore = (REPO_ROOT / ".gitignore").read_text(encoding="utf-8")
         self.assertIn("_engine/", gitignore)
 
+        gitattributes = (REPO_ROOT / ".gitattributes").read_text(encoding="utf-8")
+        self.assertIn("* text=auto eol=lf", gitattributes)
+        self.assertIn("*.bat text eol=crlf", gitattributes)
+        self.assertIn("*.ini text eol=crlf", gitattributes)
+
     def test_workflow_structure(self):
         workflow = (REPO_ROOT / ".github" / "workflows" / "build.yml").read_text(encoding="utf-8")
         self.assertIn("BUILDER_REF: v2.6", workflow)
+        self.assertIn('cron: "17 */4 * * *"', workflow)
+        self.assertIn("dry_run:", workflow)
+        self.assertIn("inputs.dry_run", workflow)
+        self.assertIn(
+            "if: github.event_name == 'pull_request' || needs.check.outputs.update_needed == 'true'",
+            workflow,
+        )
         self.assertIn("timeout-minutes: 10", workflow)
         self.assertIn("timeout-minutes: 45", workflow)
         self.assertIn("actions/cache@", workflow)
         self.assertIn("path: _engine", workflow)
         self.assertIn("python -m unittest discover -s tests -v", workflow)
+        self.assertIn("ENGINE_UPDATE_AVAILABLE", workflow)
         self.assertIn("CPB_ENGINE", workflow)
         self.assertIn("utf8NoBOM", workflow)
         self.assertNotIn("pip install", workflow)
@@ -167,6 +180,11 @@ class RepoContractTests(unittest.TestCase):
         self.assertNotIn("_portable_builder", workflow)
         self.assertNotIn("PYTHONPATH", workflow)
         self.assertNotIn("HELIUM_EXTRACT_INNER", workflow)
+        self.assertTrue((REPO_ROOT / "AGENTS.md").exists())
+        self.assertFalse((REPO_ROOT / "CLAUDE.md").exists())
+
+        dependabot = (REPO_ROOT / ".github" / "dependabot.yml").read_text(encoding="utf-8")
+        self.assertIn('package-ecosystem: "github-actions"', dependabot)
 
 
 class HelperTests(unittest.TestCase):
@@ -447,6 +465,73 @@ class CommandCheckTests(unittest.TestCase):
         }
         env_out, _ = self._run_check(rel, event_name="workflow_dispatch")
         self.assertEqual(env_out["UPDATE_NEEDED"], "true")
+
+    def test_check_emits_engine_update_fields_when_builder_ref_set(self):
+        rel = {
+            "tag_name": "v0.23.3.1",
+            "assets": [
+                {"name": "Helium_0.23.3.1.7z"},
+                {"name": "Helium_0.23.3.1.7z.sha256"},
+            ],
+        }
+        captured = {}
+        with mock.patch.dict(
+            os.environ,
+            {
+                "GITHUB_REPOSITORY": "TuringRiff/Helium_Portable",
+                "GITHUB_EVENT_NAME": "schedule",
+                "BUILDER_REF": "v2.6",
+            },
+            clear=False,
+        ), mock.patch.object(
+            release, "get_version_info", return_value={"version": "0.23.3.1"}
+        ), mock.patch.object(
+            release, "get_release_by_tag", return_value=rel
+        ), mock.patch.object(
+            release, "get_latest_engine_tag", return_value="v2.7"
+        ), mock.patch.object(
+            release, "write_env", side_effect=captured.update
+        ), redirect_stdout(io.StringIO()):
+            release.command_check(self.target, REPO_ROOT)
+
+        self.assertEqual(captured["UPDATE_NEEDED"], "false")
+        self.assertEqual(captured["ENGINE_PINNED"], "v2.6")
+        self.assertEqual(captured["ENGINE_LATEST"], "v2.7")
+        self.assertEqual(captured["ENGINE_UPDATE_AVAILABLE"], "true")
+
+
+class EngineUpdateCheckTests(unittest.TestCase):
+    def test_get_latest_engine_tag_ignores_rolling_draft_and_prerelease(self):
+        releases = [
+            {"tag_name": "v2.9", "draft": True, "prerelease": False},
+            {"tag_name": "v2.8", "draft": False, "prerelease": True},
+            {"tag_name": "v2", "draft": False, "prerelease": False},
+            {"tag_name": "v2.5", "draft": False, "prerelease": False},
+            {"tag_name": "v2.7", "draft": False, "prerelease": False},
+            {"tag_name": "v2.6", "draft": False, "prerelease": False},
+        ]
+        resp = release.HttpResponse(200, json.dumps(releases).encode("utf-8"))
+        with mock.patch.object(release, "http_request", return_value=resp):
+            self.assertEqual(release.get_latest_engine_tag("Piracola/ChromiumPortable"), "v2.7")
+
+    def test_check_engine_update_detects_newer_up_to_date_and_rolling(self):
+        with mock.patch.object(release, "get_latest_engine_tag", return_value="v2.7"), redirect_stdout(
+            io.StringIO()
+        ):
+            newer = release.check_engine_update("v2.6")
+            same = release.check_engine_update("v2.7")
+            rolling = release.check_engine_update("v2")
+
+        self.assertEqual(newer["ENGINE_UPDATE_AVAILABLE"], "true")
+        self.assertEqual(same["ENGINE_UPDATE_AVAILABLE"], "false")
+        self.assertEqual(rolling["ENGINE_UPDATE_AVAILABLE"], "false")
+
+    def test_check_engine_update_is_best_effort_on_http_error(self):
+        with mock.patch.object(
+            release, "get_latest_engine_tag", side_effect=release.HttpError("rate limited", status_code=403)
+        ), redirect_stdout(io.StringIO()):
+            result = release.check_engine_update("v2.6")
+        self.assertEqual(result, {"ENGINE_PINNED": "v2.6"})
 
 
 class CommandPublishTests(unittest.TestCase):

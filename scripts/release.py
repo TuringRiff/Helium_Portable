@@ -38,9 +38,11 @@ from urllib.parse import quote, urlencode
 
 API_ROOT = "https://api.github.com"
 UPLOAD_ROOT = "https://uploads.github.com"
+DEFAULT_BUILDER_REPO = "Piracola/ChromiumPortable"
 API_ATTEMPTS = 3
 UPLOAD_ATTEMPTS = 3
 RETRYABLE_STATUS_CODES = frozenset({429, 500, 502, 503, 504})
+SEMVER_TAG_RE = re.compile(r"^v\d+\.\d+(?:\.\d+)*$", re.IGNORECASE)
 
 # Fields resolvable before the build runs. The tag must be a pure function of the
 # version: one that also depended on {date} or {version} would differ between
@@ -758,6 +760,71 @@ def find_archive(workdir, target, pattern):
     return max(matches, key=lambda path: path.stat().st_mtime)
 
 
+def get_latest_engine_tag(builder_repo):
+    """Return the highest versioned release tag (e.g. 'v2.6') from builder_repo.
+
+    Ignores drafts, prereleases, and rolling major tags like 'v2' so pinned
+    minor/patch tags can be compared cleanly.
+    """
+    response = http_request(
+        "GET",
+        f"{API_ROOT}/repos/{builder_repo}/releases",
+        params={"per_page": 20},
+        headers=api_headers(require_token=False),
+        timeout=30,
+    )
+    response.raise_for_status()
+    best_tag = None
+    best_ver = None
+    for item in response.json():
+        if item.get("draft") or item.get("prerelease"):
+            continue
+        tag = str(item.get("tag_name") or "").strip()
+        if not SEMVER_TAG_RE.match(tag):
+            continue
+        ver = tag.lstrip("vV")
+        if best_ver is None or is_upgrade(ver, best_ver):
+            best_tag = tag
+            best_ver = ver
+    return best_tag
+
+
+def check_engine_update(builder_ref, builder_repo=DEFAULT_BUILDER_REPO):
+    """Best-effort check for a newer pinned ChromiumPortable engine or Chrome++ release.
+
+    Never fails the main Helium check if the upstream lookup hits a transient error.
+    """
+    pinned = (builder_ref or "").strip()
+    if not pinned:
+        return {}
+
+    result = {"ENGINE_PINNED": pinned}
+    try:
+        latest_tag = get_latest_engine_tag(builder_repo)
+    except (HttpError, KeyError, ValueError) as exc:
+        print(f"[WARN] Could not check latest {builder_repo} engine release: {exc}")
+        return result
+
+    if not latest_tag:
+        return result
+
+    result["ENGINE_LATEST"] = latest_tag
+    pinned_ver = pinned.lstrip("vV")
+    latest_ver = latest_tag.lstrip("vV")
+    update_available = bool(
+        SEMVER_TAG_RE.match(pinned) and is_upgrade(latest_ver, pinned_ver)
+    )
+    result["ENGINE_UPDATE_AVAILABLE"] = str(update_available).lower()
+    if update_available:
+        print(
+            f"[NOTICE] Newer {builder_repo} engine available: {latest_tag} "
+            f"(pinned: {pinned}). Review release notes before bumping BUILDER_REF."
+        )
+    else:
+        print(f"[INFO] Engine {builder_repo} pinned={pinned}, latest={latest_tag}")
+    return result
+
+
 def command_check(target, workdir):
     package = get_version_info(target, workdir)
     package_version = package["version"]
@@ -792,14 +859,18 @@ def command_check(target, workdir):
     print(f"[INFO] Release tag: {tag}")
     print(f"[INFO] update_needed={str(update_needed).lower()} ({reason})")
 
-    write_env(
-        {
-            "UPDATE_NEEDED": str(update_needed).lower(),
-            "UPSTREAM_VERSION": package_version,
-            "PACKAGE_VERSION": package_version,
-            "RELEASE_TAG": tag,
-        }
-    )
+    env_values = {
+        "UPDATE_NEEDED": str(update_needed).lower(),
+        "UPSTREAM_VERSION": package_version,
+        "PACKAGE_VERSION": package_version,
+        "RELEASE_TAG": tag,
+    }
+    builder_ref = os.getenv("BUILDER_REF", "")
+    builder_repo = os.getenv("BUILDER_REPO", DEFAULT_BUILDER_REPO)
+    if builder_ref:
+        env_values.update(check_engine_update(builder_ref, builder_repo))
+
+    write_env(env_values)
 
 
 def command_publish(target, workdir):
