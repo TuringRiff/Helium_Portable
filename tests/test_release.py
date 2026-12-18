@@ -130,8 +130,17 @@ class RepoContractTests(unittest.TestCase):
 
     def test_encoding_and_line_ending_invariants(self):
         override_raw = (REPO_ROOT / "chrome++" / "chrome++.override.ini").read_bytes()
-        self.assertFalse(override_raw.startswith(b"\xef\xbb\xbf"), "override ini must not have UTF-8 BOM")
-        override_text = override_raw.decode("utf-8")
+        # Rust v2 ini_overlay probes UTF-16LE without requiring a BOM before UTF-8,
+        # so an even-length UTF-8 file without BOM gets misdecoded as UTF-16LE mojibake!
+        # Keep chrome++.override.ini strictly UTF-16LE with BOM (FF FE) and CRLF, matching upstream.
+        self.assertTrue(
+            override_raw.startswith(b"\xff\xfe"),
+            "override ini must be UTF-16LE with BOM (0xFF 0xFE)",
+        )
+        self.assertEqual(len(override_raw) % 2, 0, "UTF-16LE file must have even byte length")
+        override_text = override_raw.decode("utf-16")
+        self.assertIn("\r\n", override_text, "override ini must use CRLF")
+        self.assertNotIn("\n", override_text.replace("\r\n", ""), "override ini contains bare LF")
         self.assertNotIn("LockProfileCookieDatabase", override_text)
         self.assertIn(
             "command_line=--custom-update-server-url=https://updates.invalid/ --no-default-browser-check",
@@ -155,7 +164,7 @@ class RepoContractTests(unittest.TestCase):
         gitattributes = (REPO_ROOT / ".gitattributes").read_text(encoding="utf-8")
         self.assertIn("* text=auto eol=lf", gitattributes)
         self.assertIn("*.bat text eol=crlf", gitattributes)
-        self.assertIn("*.ini text eol=crlf", gitattributes)
+        self.assertIn("*.ini binary", gitattributes)
 
     def test_workflow_structure(self):
         workflow = (REPO_ROOT / ".github" / "workflows" / "build.yml").read_text(encoding="utf-8")
