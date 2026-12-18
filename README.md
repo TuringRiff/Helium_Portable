@@ -1,70 +1,72 @@
 <div align="center">
 
-# Helium 便携版
+# Helium Portable
 
-全自动构建的 [Helium](https://github.com/imputnet/helium) Windows x64 便携版，集成 Chrome++ 便携化组件。
+Automated Windows x64 portable builds of [Helium](https://github.com/imputnet/helium), bundled with Chrome++ portability enhancements.
 
-[![最新版本][badge-release]][link-release]
-[![总下载量][badge-downloads]][link-release]
-[![构建状态][badge-build]][link-actions]
-[![许可证][badge-license]][link-license]
+[![Latest Release][badge-release]][link-release]
+[![Total Downloads][badge-downloads]][link-release]
+[![Build Status][badge-build]][link-actions]
+[![License][badge-license]][link-license]
 
-**[⬇ 下载最新版本][link-release]** · **[🪣 Scoop Bucket][link-bucket]** · **[📖 使用说明与常见问题][link-site]**
+**English** · **[简体中文](README_zh.md)**
+
+**[⬇ Latest Release][link-release]** · **[🪣 Scoop Bucket][link-bucket]** · **[📖 Upstream Guide][link-site]**
 
 </div>
 
-> 本仓库是 [Piracola/Helium_Portable](https://github.com/Piracola/Helium_Portable) 的个人自用 fork（构建核心来自 [ChromiumPortable](https://github.com/Piracola/ChromiumPortable)），仅面向 Windows x64 正式版构建，每个新版本独立发布 Release 并适配 [Scoop](https://scoop.sh) 自动更新。
+> Personal fork of [Piracola/Helium_Portable](https://github.com/Piracola/Helium_Portable) (powered by [ChromiumPortable](https://github.com/Piracola/ChromiumPortable)), tailored for Windows x64 stable builds with one GitHub Release per version and first-class [Scoop](https://scoop.sh) autoupdate support.
 
-## 快速开始
+## Quick Start
 
-### 方式一：通过 Scoop 安装（推荐）
+### Option 1: Install via Scoop (Recommended)
 
-由 [TuringRiff-bucket](https://github.com/TuringRiff/TuringRiff-bucket) 自动追踪本仓库最新版本，自动注册开始菜单快捷方式并持久化 `Data`、`Cache` 目录：
+Tracked automatically by [TuringRiff-bucket](https://github.com/TuringRiff/TuringRiff-bucket), which registers the Start Menu shortcut and persists `Data` and `Cache` across updates:
 
 ```powershell
 scoop bucket add TuringRiff-bucket https://github.com/TuringRiff/TuringRiff-bucket.git
 scoop install TuringRiff-bucket/helium-portable
 ```
 
-后续更新前请先关闭全部 Helium 窗口，然后执行 `scoop update helium-portable` 即可。
+Before updating, close all Helium windows and run `scoop update helium-portable`.
 
-### 方式二：手动下载解压
+### Option 2: Manual Download
 
-**安装**
+**Install**
 
-1. 从 [Releases](https://github.com/TuringRiff/Helium_Portable/releases/latest) 下载最新的 `Helium_版本号.7z`（可选：用同名的 `.sha256` 校验完整性：`sha256sum -c Helium_版本号.7z.sha256`）。
-2. 解压到任意目录。
-3. 运行 `开始.bat` 在解压根目录生成 `Helium.lnk` 快捷方式，之后从快捷方式启动（或直接运行 `Helium\chrome.exe`）。
+1. Download the latest `Helium_<version>.7z` from [Releases](https://github.com/TuringRiff/Helium_Portable/releases/latest) (optional: verify integrity via `sha256sum -c Helium_<version>.7z.sha256`).
+2. Extract to any folder.
+3. Run `开始.bat` to create `Helium.lnk` in the extracted root, then launch from the shortcut (or run `Helium\chrome.exe` directly).
 
-**更新**
+**Update**
 
-1. 关闭所有 Helium 窗口（重要数据建议先备份 `Data` 目录）。
-2. 删除旧版 `Helium` 文件夹（或先改名为 `Helium.old` 以便随时回退）。
-3. 将新版压缩包内的 `Helium` 文件夹解压到原位置；同级的 `Data`、`Cache` 目录保持原样不动（书签、密码和全部配置都在 `Data`，切勿移入 `Helium` 内部）。
+1. Close all Helium windows (back up `Data` first for important data).
+2. Delete the old `Helium` folder (or rename it to `Helium.old` for easy rollback).
+3. Extract the new `Helium` folder into the same place, leaving the sibling `Data` and `Cache` folders untouched (never move `Data` inside `Helium`).
 
-**卸载**
+**Uninstall**
 
-删除解压根目录（或同时删除 `Helium`、`Data`、`Cache` 三个文件夹）即可。便携版不写系统注册表，删完即卸载干净；若只删 `Helium`，`Data` 里的浏览记录与已保存密码会留在原地。
+Delete the extracted root folder (or remove `Helium`, `Data`, and `Cache` together). The portable build writes nothing to the Windows registry; deleting `Helium` alone leaves your profile and saved passwords in `Data`.
 
-## 功能特性
+## Features
 
-- **真便携数据隔离**：用户数据与缓存默认保存在与 `Helium` **同级**的 `Data`、`Cache` 目录，随目录整体移动无需重新配置
-- **集成 Chrome++ 增强**（默认启用，可在 `Helium\chrome++.ini` 中按需调整或关闭）：
-  - 双击关闭标签页、关闭最后一个标签页时不退出浏览器
-  - 悬停标签栏时滚轮切换标签页
-  - 地址栏与书签默认在新前台标签页打开
-  - 免验证系统登录密码即可查看已保存密码
-  - 支持右键关闭标签、老板键、翻译快捷键、按键映射、启动/退出钩子等扩展（默认未启用，详见 `chrome++.ini`）
-- **防静默覆盖安装**：在 Chrome++ 与快捷方式双层阻断 Helium 自带的 WinSparkle 整体自动更新，防止官方安装器偷偷装进 C 盘并劫持默认浏览器关联；Chromium 安全组件与扩展更新不受影响
-- **免打扰运行**：默认关闭默认浏览器检查，不会反复弹窗要求修改系统默认应用
-- **独立历史版本 & Scoop 友好**：GitHub Actions 每 4 小时自动检查 [imputnet/helium-windows](https://github.com/imputnet/helium-windows) 正式版，每个新版本独立发布 `v版本号` Release（历史版本永久保留），固定产出无日期的 `Helium_版本号.7z` 与 LF 行尾 `.sha256` 校验文件
+- **True Portable Isolation**: Profile and cache live in sibling `Data` and `Cache` folders next to `Helium`, moving cleanly with the parent directory.
+- **Chrome++ Enhancements** (enabled by default; configurable in `Helium\chrome++.ini`):
+  - Double-click to close tabs; keep the browser open when closing the last tab
+  - Scroll over the tab bar to switch tabs
+  - Open address-bar entries and bookmarks in a new foreground tab
+  - View saved passwords without Windows login re-authentication
+  - Optional right-click tab close, boss key, translation shortcut, key remapping, and launch/exit hooks (disabled by default; see `chrome++.ini`)
+- **Silent-Install Protection**: Blocks Helium's built-in WinSparkle app updater in both Chrome++ and the shortcut so the official installer never silently installs into `C:` or hijacks file associations; Chromium security component and extension updates remain intact.
+- **Distraction-Free**: Disables the default-browser check prompt out of the box.
+- **Versioned Releases & Scoop Ready**: GitHub Actions checks [imputnet/helium-windows](https://github.com/imputnet/helium-windows) every 4 hours and publishes each version under its own `v<version>` Release with dateless `Helium_<version>.7z` and LF-terminated `.sha256` assets.
 
-## 进阶与排障
+## Advanced & Troubleshooting
 
 <details>
-<summary>更改数据与缓存目录位置</summary>
+<summary>Change Data and Cache Directory Locations</summary>
 
-退出全部 Helium 窗口后，编辑 `Helium\chrome++.ini`（**UTF-16 / Unicode** 编码，保存时需保持原编码）：
+Close all Helium windows, then edit `Helium\chrome++.ini` (encoded in **UTF-16 / Unicode** — preserve its encoding when saving):
 
 ```ini
 [general]
@@ -72,25 +74,25 @@ data_dir=D:\HeliumData\Data
 cache_dir=D:\HeliumData\Cache
 ```
 
-默认值为 `%app%\..\Data` 与 `%app%\..\Cache`（`%app%` 为 `chrome.exe` 所在目录）。若使用 Scoop 安装，每次更新会重置 `chrome++.ini`，自定义修改请另行备份。
+Defaults are `%app%\..\Data` and `%app%\..\Cache` (`%app%` is `chrome.exe`'s directory). With Scoop, `chrome++.ini` is regenerated on every update, so keep a backup of custom edits.
 
 </details>
 
 <details>
-<summary>C 盘已出现安装版（默认浏览器被覆盖）的清理步骤</summary>
+<summary>Clean Up an Installed Copy on Drive C (Hijacked Default Browser)</summary>
 
-旧版或官方版自带的更新器会将 Helium 安装到 `%LOCALAPPDATA%\imput\Helium\Application` 并抢占默认浏览器关联。恢复步骤：
+Older or official builds run WinSparkle, which installs Helium under `%LOCALAPPDATA%\imput\Helium\Application` and overwrites default-browser registrations. To recover:
 
-1. 关闭所有 Helium 窗口，在 Windows「设置 > 应用 > 已安装的应用」中卸载 Helium（若上述目录仍残留且无需要的数据，手动删除）。
-2. 下载并双击运行 [清理Helium安装版注册表.bat](清理Helium安装版注册表.bat)（需管理员权限；支持 `--dry-run` 仅预览）。脚本会自动备份相关项至 `%LOCALAPPDATA%\HeliumPortable\RegistryBackups`，仅清理默认应用关联，不删用户数据。
-3. 启动 Helium 便携版，在浏览器设置中重新设为默认浏览器。
+1. Close all Helium windows and uninstall Helium from Windows **Settings > Apps > Installed apps** (delete `%LOCALAPPDATA%\imput\Helium\Application` if left behind with no needed data).
+2. Download and run [清理Helium安装版注册表.bat](清理Helium安装版注册表.bat) as Administrator (pass `--dry-run` in a terminal to preview only). It backs up touched keys to `%LOCALAPPDATA%\HeliumPortable\RegistryBackups` and resets only Helium's default-app associations without touching user data.
+3. Launch Helium Portable and set it as the default browser from its internal settings.
 
 </details>
 
 <details>
-<summary>本地构建与测试</summary>
+<summary>Local Build & Tests</summary>
 
-本地构建使用 `Piracola/ChromiumPortable` 预编译引擎，版本检查与原子发布由纯 Python 3 标准库脚本 [scripts/release.py](scripts/release.py) 处理（完整架构与契约说明见 [AGENTS.md](AGENTS.md)）：
+Local builds use the prebuilt `Piracola/ChromiumPortable` engine, while version checks and atomic release publishing run via the zero-dependency Python 3 script [scripts/release.py](scripts/release.py) (see [AGENTS.md](AGENTS.md) for full architecture and contract details):
 
 ```powershell
 gh release download v2.6 --repo Piracola/ChromiumPortable --pattern 'portable-builder-windows-x64.zip*' --dir _engine
@@ -106,34 +108,32 @@ python -m unittest discover -s tests -v
 </details>
 
 <details>
-<summary>致谢</summary>
+<summary>Acknowledgements</summary>
 
-- [imputnet/helium](https://github.com/imputnet/helium) & [imputnet/helium-windows](https://github.com/imputnet/helium-windows) — Helium 浏览器源码与官方 Windows 构建
-- [Bush2021/chrome_plus](https://github.com/Bush2021/chrome_plus) — Chrome++ 便携化组件
-- [Piracola/ChromiumPortable](https://github.com/Piracola/ChromiumPortable) & [Piracola/Helium_Portable](https://github.com/Piracola/Helium_Portable) — 便携版构建核心与上游仓库
+- [imputnet/helium](https://github.com/imputnet/helium) & [imputnet/helium-windows](https://github.com/imputnet/helium-windows) — Helium browser source and official Windows builds
+- [Bush2021/chrome_plus](https://github.com/Bush2021/chrome_plus) — Chrome++ portability layer
+- [Piracola/ChromiumPortable](https://github.com/Piracola/ChromiumPortable) & [Piracola/Helium_Portable](https://github.com/Piracola/Helium_Portable) — Portable build engine and upstream repository
 
 </details>
 
-## 许可证
+## License
 
-本仓库构建与发布脚本遵循 [MIT 许可证][link-license]。Helium、Chromium 与 Chrome++ 的版权与许可证归各自上游项目所有。
+Build and release scripts in this repository are licensed under the [MIT License][link-license]. Helium, Chromium, and Chrome++ remain under their respective upstream licenses.
 
 ---
 
 <div align="center">
 
-<sub>原项目由 <b>Piracola</b> 构建与维护 · <a href="https://github.com/Piracola/Helium_Portable">Piracola/Helium_Portable</a></sub>
+<sub>Upstream project built and maintained by <b>Piracola</b> · <a href="https://github.com/Piracola/Helium_Portable">Piracola/Helium_Portable</a></sub>
 
-<sub>本 fork 由 <b>TuringRiff</b> 自用维护</sub>
+<sub>Personal fork maintained by <b>TuringRiff</b></sub>
 
 </div>
 
-<!-- 徽标定义：中文标签需 percent-encode，否则 shields.io 无法解析。 -->
-<!-- 修改标签文字时请一并更新编码，例如 最新版本 -> %E6%9C%80%E6%96%B0%E7%89%88%E6%9C%AC -->
-[badge-release]: https://img.shields.io/github/v/release/TuringRiff/Helium_Portable?display_name=tag&style=flat-square&color=5b5bd6&label=%E6%9C%80%E6%96%B0%E7%89%88%E6%9C%AC
-[badge-downloads]: https://img.shields.io/github/downloads/TuringRiff/Helium_Portable/total?style=flat-square&color=2ea043&label=%E6%80%BB%E4%B8%8B%E8%BD%BD%E9%87%8F
-[badge-build]: https://img.shields.io/github/actions/workflow/status/TuringRiff/Helium_Portable/build.yml?branch=main&style=flat-square&label=%E6%9E%84%E5%BB%BA%E7%8A%B6%E6%80%81
-[badge-license]: https://img.shields.io/github/license/TuringRiff/Helium_Portable?style=flat-square&color=6e7681&label=%E8%AE%B8%E5%8F%AF%E8%AF%81
+[badge-release]: https://img.shields.io/github/v/release/TuringRiff/Helium_Portable?display_name=tag&style=flat-square&color=5b5bd6&label=release
+[badge-downloads]: https://img.shields.io/github/downloads/TuringRiff/Helium_Portable/total?style=flat-square&color=2ea043&label=downloads
+[badge-build]: https://img.shields.io/github/actions/workflow/status/TuringRiff/Helium_Portable/build.yml?branch=main&style=flat-square&label=build
+[badge-license]: https://img.shields.io/github/license/TuringRiff/Helium_Portable?style=flat-square&color=6e7681&label=license
 
 [link-release]: https://github.com/TuringRiff/Helium_Portable/releases/latest
 [link-bucket]: https://github.com/TuringRiff/TuringRiff-bucket

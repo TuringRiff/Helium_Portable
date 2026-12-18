@@ -190,6 +190,9 @@ class RepoContractTests(unittest.TestCase):
         self.assertNotIn("PYTHONPATH", workflow)
         self.assertNotIn("HELIUM_EXTRACT_INNER", workflow)
         self.assertTrue((REPO_ROOT / "AGENTS.md").exists())
+        self.assertTrue((REPO_ROOT / "README.md").exists())
+        self.assertTrue((REPO_ROOT / "README_zh.md").exists())
+        self.assertFalse((REPO_ROOT / "README.en.md").exists())
         self.assertFalse((REPO_ROOT / "CLAUDE.md").exists())
 
         dependabot = (REPO_ROOT / ".github" / "dependabot.yml").read_text(encoding="utf-8")
